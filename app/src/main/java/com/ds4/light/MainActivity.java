@@ -72,6 +72,7 @@ public class MainActivity extends Activity {
     final SeekBar[] barrasMatiz = new SeekBar[N];
     final TextView[] titulos = new TextView[N];
     TextView status, faixaBt;
+    LinearLayout topo;
     LinearLayout raiz;
     SharedPreferences sp;
     String fundoPath;
@@ -209,7 +210,7 @@ public class MainActivity extends Activity {
         if (raiz == null) return;
         for (int k = 0; k < raiz.getChildCount(); k++) {
             View c = raiz.getChildAt(k);
-            if (c == faixaBt) continue;
+            if (c == faixaBt || c == topo) continue;
             habilitar(c, on);
             c.setAlpha(on ? 1f : 0.4f);
         }
@@ -268,7 +269,16 @@ public class MainActivity extends Activity {
         status.setTextColor(secundario);
         status.setPadding(0, 16, 0, 16);
         status.setText("Controles conectados: " + lights.size());
-        raiz.addView(status);
+        topo = new LinearLayout(this);
+        topo.setOrientation(LinearLayout.HORIZONTAL);
+        topo.setGravity(Gravity.CENTER_VERTICAL);
+        topo.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
+        Button btnMenu = new Button(this);
+        btnMenu.setText("Configurações");
+        btnMenu.setAllCaps(false);
+        btnMenu.setOnClickListener(v -> abrirMenu());
+        topo.addView(btnMenu);
+        raiz.addView(topo);
 
         for (int i = 0; i < N; i++) {
             final int idx = i;
@@ -519,7 +529,28 @@ public class MainActivity extends Activity {
         achar();
         status.setText("Luz solta (volta ao padrão)");
     }
-
+    void abrirMenu() {
+        String[] itens = {preto ? "Tema branco" : "Tema preto", "Salvar configuração",
+                "Selecionar pré-configuração", "Escolher plano de fundo", "Remover plano de fundo"};
+        new AlertDialog.Builder(this).setItems(itens, (d, w) -> {
+            switch (w) {
+                case 0:
+                    preto = !preto;
+                    sp.edit().putInt("tema", preto ? 1 : 0).apply();
+                    construir();
+                    achar();
+                    break;
+                case 1: dialogoSalvar(); break;
+                case 2: dialogoCarregar(); break;
+                case 3: escolherFundo(); break;
+                case 4:
+                    fundoPath = null;
+                    sp.edit().putString("fundo", "").apply();
+                    construir();
+                    break;
+            }
+        }).show();
+    }
     // ------------------------------------------------------------ menu
 
     @Override
