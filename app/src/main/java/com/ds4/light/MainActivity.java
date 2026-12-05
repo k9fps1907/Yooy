@@ -558,4 +558,202 @@ public class MainActivity extends Activity {
                 return true;
             case 5:
                 fundoPath = null;
-    
+                    sp.edit().putString("fundo", "").apply();
+                construir();
+                return true;
+            default:
+                return super.onOptionsItemSelected(item);
+        }
+    }
+
+    // ------------------------------------------------------------ armazenamento e presets
+
+    boolean garantirArmazenamento() {
+        if (Environment.isExternalStorageManager()) return true;
+        toast("Permita \"Acesso a todos os arquivos\" para o CLFC e toque de novo");
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (Exception e) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+        }
+        return false;
+    }
+
+    File pasta() {
+        File d = new File(Environment.getExternalStorageDirectory(), "Documents/CLFC");
+        d.mkdirs();
+        return d;
+    }
+
+    void dialogoSalvar() {
+        if (!garantirArmazenamento()) return;
+        final EditText e = new EditText(this);
+        e.setHint("Nome da configuração");
+        e.setSingleLine(true);
+        new AlertDialog.Builder(this)
+                .setTitle("Salvar configuração")
+                .setView(e)
+                .setPositiveButton("Salvar", (d, w) -> salvarPreset(e.getText().toString()))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    void salvarPreset(String bruto) {
+        String nome = bruto.trim().replaceAll("[^\\p{L}\\p{N}_ -]", "_");
+        if (nome.isEmpty()) nome = "config";
+        try {
+            JSONObject o = new JSONObject();
+            o.put("tema", preto ? 1 : 0);
+            o.put("fundo", fundoPath == null ? "" : fundoPath);
+            JSONArray a = new JSONArray();
+            for (int i = 0; i < N; i++) {
+                JSONObject c = new JSONObject();
+                c.put("matiz", Math.round(hue[i]));
+                c.put("brilho", brilho[i]);
+                c.put("velocidade", vel[i]);
+                c.put("rgb", rgbAtivo[i]);
+                c.put("r", lerCampo(campos[i][0]));
+                c.put("g", lerCampo(campos[i][1]));
+                c.put("b", lerCampo(campos[i][2]));
+                a.put(c);
+            }
+            o.put("controles", a);
+            FileOutputStream os = new FileOutputStream(new File(pasta(), nome + ".json"));
+            os.write(o.toString(2).getBytes("UTF-8"));
+            os.close();
+            toast("Salva em Documents/CLFC/" + nome + ".json");
+        } catch (Exception ex) {
+            toast("Erro ao salvar: " + ex.getMessage());
+        }
+    }
+
+    void dialogoCarregar() {
+        if (!garantirArmazenamento()) return;
+        final File[] fs = pasta().listFiles((d, n) -> n.endsWith(".json"));
+        if (fs == null || fs.length == 0) {
+            toast("Nenhuma configuração salva em Documents/CLFC");
+            return;
+        }
+        Arrays.sort(fs);
+        String[] nomes = new String[fs.length];
+        for (int i = 0; i < fs.length; i++) nomes[i] = fs[i].getName().replace(".json", "");
+        new AlertDialog.Builder(this)
+                .setTitle("Pré-configurações")
+                .setItems(nomes, (d, w) -> carregarPreset(fs[w]))
+                .show();
+    }
+
+    int lim(int v, int min, int max) {
+        return Math.min(max, Math.max(min, v));
+    }
+
+    void carregarPreset(File f) {
+        try {
+            FileInputStream in = new FileInputStream(f);
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            in.close();
+            JSONObject o = new JSONObject(bo.toString("UTF-8"));
+            preto = o.optInt("tema", 0) == 1;
+            String p = o.optString("fundo", "");
+            fundoPath = p.isEmpty() ? null : p;
+            sp.edit().putInt("tema", preto ? 1 : 0).putString("fundo", fundoPath == null ? "" : fundoPath).apply();
+            int[][] salvo = new int[N][3];
+            for (int i = 0; i < N; i++) salvo[i] = new int[]{-1, -1, -1};
+            JSONArray a = o.optJSONArray("controles");
+            boolean bt = btOn();
+            if (a != null) {
+                for (int i = 0; i < N && i < a.length(); i++) {
+                    JSONObject c = a.getJSONObject(i);
+                    hue[i] = lim(c.optInt("matiz", 0), 0, 359);
+                    brilho[i] = lim(c.optInt("brilho", 255), 0, 255);
+                    vel[i] = lim(c.optInt("velocidade", 5), 1, 20);
+                    rgbAtivo[i] = bt && c.optBoolean("rgb", false);
+                    salvo[i][0] = lim(c.optInt("r", 0), 0, 255);
+                    salvo[i][1] = lim(c.optInt("g", 0), 0, 255);
+                    salvo[i][2] = lim(c.optInt("b", 0), 0, 255);
+                }
+            }
+            construir();
+            boolean algumRgb = false;
+            for (int i = 0; i < N; i++) {
+                if (!rgbAtivo[i] && salvo[i][0] >= 0) {
+                    campos[i][0].setText(String.valueOf(salvo[i][0]));
+                    campos[i][1].setText(String.valueOf(salvo[i][1]));
+                    campos[i][2].setText(String.valueOf(salvo[i][2]));
+                }
+                algumRgb |= rgbAtivo[i];
+            }
+            if (algumRgb) {
+                if (!rodando) { rodando = true; handler.post(ciclo); }
+                ligarServico();
+            }
+            toast("Carregada: " + f.getName().replace(".json", "") + ". Toque em Aplicar.");
+        } catch (Exception e) {
+            toast("Erro ao carregar: " + e.getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------ plano de fundo
+
+    Bitmap carregarFundo() {
+        if (fundoPath == null) return null;
+        try {
+            if (!new File(fundoPath).exists()) return null;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(fundoPath, o);
+            int w = getResources().getDisplayMetrics().widthPixels;
+            o.inSampleSize = Math.max(1, Integer.highestOneBit(Math.max(1, o.outWidth / w)));
+            o.inJustDecodeBounds = false;
+            return BitmapFactory.decodeFile(fundoPath, o);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    void escolherFundo() {
+        if (!garantirArmazenamento()) return;
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("image/*");
+        startActivityForResult(i, REQ_FUNDO);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_FUNDO || res != RESULT_OK || data == null || data.getData() == null) return;
+        final Uri uri = data.getData();
+        new Thread(() -> {
+            try {
+                final File out = new File(pasta(), "fundo_" + System.currentTimeMillis() + ".jpg");
+                InputStream in = getContentResolver().openInputStream(uri);
+                FileOutputStream os = new FileOutputStream(out);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                os.close();
+                in.close();
+                runOnUiThread(() -> {
+                    fundoPath = out.getAbsolutePath();
+                    sp.edit().putString("fundo", fundoPath).apply();
+                    construir();
+                    toast("Plano de fundo definido");
+                });
+            } catch (Exception e) {
+                final String msg = String.valueOf(e.getMessage());
+                runOnUiThread(() -> toast("Erro no plano de fundo: " + msg));
+            }
+        }).start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacks(ciclo);
+        super.onDestroy();
+    }
+}
