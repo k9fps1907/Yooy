@@ -1,16 +1,31 @@
 package com.ds4.light;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.input.InputManager;
 import android.hardware.lights.Light;
 import android.hardware.lights.LightState;
 import android.hardware.lights.LightsManager;
 import android.hardware.lights.LightsRequest;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Gravity;
@@ -18,23 +33,36 @@ import android.view.InputDevice;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class MainActivity extends Activity {
     static final int N = 4;
+    static final int REQ_FUNDO = 11;
     static final List<LightsManager> mgrs = new ArrayList<>();
     static final List<Light> lights = new ArrayList<>();
     static final List<String> nomesReais = new ArrayList<>();
     static final LightsManager.LightsSession[] sessoes = new LightsManager.LightsSession[N];
-    static boolean preto = true;
+    static boolean preto = false; // tema claro é o padrão
 
     final float[] hue = new float[N];
     final int[] brilho = new int[N];
@@ -43,7 +71,11 @@ public class MainActivity extends Activity {
     final EditText[][] campos = new EditText[N][3];
     final SeekBar[] barrasMatiz = new SeekBar[N];
     final TextView[] titulos = new TextView[N];
-    TextView status;
+    TextView status, faixaBt;
+    LinearLayout raiz;
+    SharedPreferences sp;
+    String fundoPath;
+    boolean fundoOk = true;
     boolean rodando = false;
     int tick = 0;
     final Handler handler = new Handler(Looper.getMainLooper());
@@ -70,9 +102,26 @@ public class MainActivity extends Activity {
         }
     };
 
+    final BroadcastReceiver btRx = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            atualizarBt();
+        }
+    };
+
+    final InputManager.InputDeviceListener devListener = new InputManager.InputDeviceListener() {
+        @Override public void onInputDeviceAdded(int id) { dispositivosMudaram(); }
+        @Override public void onInputDeviceRemoved(int id) { dispositivosMudaram(); }
+        @Override public void onInputDeviceChanged(int id) { dispositivosMudaram(); }
+    };
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        sp = getSharedPreferences("clfc", MODE_PRIVATE);
+        preto = sp.getInt("tema", 0) == 1;
+        String p = sp.getString("fundo", "");
+        fundoPath = p.isEmpty() ? null : p;
         for (int i = 0; i < N; i++) {
             brilho[i] = 255;
             vel[i] = 5;
@@ -82,6 +131,25 @@ public class MainActivity extends Activity {
         modoImersivo();
         achar();
         construir();
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        registerReceiver(btRx, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_NOT_EXPORTED);
+        getSystemService(InputManager.class).registerInputDeviceListener(devListener, null);
+        if (fundoPath != null && !fundoOk && Environment.isExternalStorageManager()) construir();
+        atualizarBt();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        try { unregisterReceiver(btRx); } catch (Exception ignored) {}
+        getSystemService(InputManager.class).unregisterInputDeviceListener(devListener);
     }
 
     // esconde barra de status e de navegação; elas voltam ao arrastar a borda
@@ -101,24 +169,105 @@ public class MainActivity extends Activity {
         if (hasFocus) modoImersivo();
     }
 
+    // ------------------------------------------------------------ Bluetooth
+
+    boolean btOn() {
+        BluetoothManager bm = getSystemService(BluetoothManager.class);
+        BluetoothAdapter a = bm == null ? null : bm.getAdapter();
+        return a != null && a.isEnabled();
+    }
+
+    /** Bluetooth ligou ou desligou: solta tudo se desligou, e atualiza a tela. */
+    void atualizarBt() {
+        if (!btOn()) {
+            handler.removeCallbacks(ciclo);
+            rodando = false;
+            boolean tinha = false;
+            for (int i = 0; i < N; i++) {
+                tinha |= rgbAtivo[i] || sessoes[i] != null;
+                rgbAtivo[i] = false;
+            }
+            fecharTodas();
+            stopService(new Intent(this, KeepAlive.class));
+            if (tinha) { construir(); return; }
+        } else {
+            achar();
+        }
+        visualBt();
+    }
+
+    void dispositivosMudaram() {
+        if (!btOn()) return;
+        List<String> antes = new ArrayList<>(nomesReais);
+        achar();
+        if (!antes.equals(nomesReais)) fecharTodas();
+    }
+
+    void visualBt() {
+        boolean on = btOn();
+        if (faixaBt != null) faixaBt.setVisibility(on ? View.GONE : View.VISIBLE);
+        if (raiz == null) return;
+        for (int k = 0; k < raiz.getChildCount(); k++) {
+            View c = raiz.getChildAt(k);
+            if (c == faixaBt) continue;
+            habilitar(c, on);
+            c.setAlpha(on ? 1f : 0.4f);
+        }
+        if (on) for (int i = 0; i < N; i++) setCamposAtivos(i, !rgbAtivo[i]);
+    }
+
+    void habilitar(View v, boolean e) {
+        v.setEnabled(e);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int k = 0; k < g.getChildCount(); k++) habilitar(g.getChildAt(k), e);
+        }
+    }
+
+    // ------------------------------------------------------------ interface
+
     void construir() {
         int fundo = preto ? Color.BLACK : Color.WHITE;
         int texto = preto ? Color.WHITE : Color.BLACK;
         int secundario = preto ? Color.rgb(160, 160, 165) : Color.rgb(100, 100, 105);
         int divisor = preto ? Color.rgb(50, 50, 55) : Color.rgb(215, 215, 220);
 
+        FrameLayout base = new FrameLayout(this);
+        base.setBackgroundColor(fundo);
+        Bitmap bmp = carregarFundo();
+        fundoOk = fundoPath == null || bmp != null;
+        if (bmp != null) {
+            ImageView iv = new ImageView(this);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setImageBitmap(bmp);
+            base.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+            View ov = new View(this);
+            ov.setBackgroundColor(preto ? 0xB3000000 : 0xB3FFFFFF);
+            base.addView(ov, new FrameLayout.LayoutParams(-1, -1));
+        }
+
         ScrollView sv = new ScrollView(this);
-        sv.setBackgroundColor(fundo);
-        LinearLayout raiz = new LinearLayout(this);
+        raiz = new LinearLayout(this);
         raiz.setOrientation(LinearLayout.VERTICAL);
         raiz.setPadding(56, 56, 56, 56);
         sv.addView(raiz);
-        setContentView(sv);
+        base.addView(sv, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(base);
+
+        faixaBt = new TextView(this);
+        faixaBt.setText("Bluetooth desligado. Toque aqui para ativar.");
+        faixaBt.setTextColor(Color.WHITE);
+        faixaBt.setTextSize(14);
+        faixaBt.setBackgroundColor(0xFFB00020);
+        faixaBt.setPadding(32, 32, 32, 32);
+        faixaBt.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)));
+        raiz.addView(faixaBt, new LinearLayout.LayoutParams(-1, -2));
 
         status = new TextView(this);
         status.setTextSize(14);
         status.setTextColor(secundario);
-        status.setPadding(0, 0, 0, 16);
+        status.setPadding(0, 16, 0, 16);
+        status.setText("Controles conectados: " + lights.size());
         raiz.addView(status);
 
         for (int i = 0; i < N; i++) {
@@ -247,6 +396,8 @@ public class MainActivity extends Activity {
         soltar.setAllCaps(false);
         soltar.setOnClickListener(v -> soltar());
         raiz.addView(soltar);
+
+        visualBt();
     }
 
     String tituloDe(int i) {
@@ -277,6 +428,12 @@ public class MainActivity extends Activity {
         campos[i][1].setText(String.valueOf(Color.green(cor)));
         campos[i][2].setText(String.valueOf(Color.blue(cor)));
     }
+
+    void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------------------ controles
 
     void achar() {
         mgrs.clear();
@@ -319,11 +476,15 @@ public class MainActivity extends Activity {
         }
     }
 
-    void fecharSessao(int i) {
+    static void fecharSessao(int i) {
         if (sessoes[i] != null) {
             try { sessoes[i].close(); } catch (Exception ignored) {}
             sessoes[i] = null;
         }
+    }
+
+    static void fecharTodas() {
+        for (int i = 0; i < N; i++) fecharSessao(i);
     }
 
     void ligarServico() {
@@ -331,6 +492,7 @@ public class MainActivity extends Activity {
     }
 
     void aplicarTudo() {
+        if (!btOn()) { toast("Ative o Bluetooth"); return; }
         achar();
         int feitos = 0;
         for (int i = 0; i < N && i < lights.size(); i++) {
@@ -358,26 +520,42 @@ public class MainActivity extends Activity {
         status.setText("Luz solta (volta ao padrão)");
     }
 
+    // ------------------------------------------------------------ menu
+
     @Override
-    public boolean onCreateOptionsMenu(Menu menu) {
-        menu.add(0, 1, 0, preto ? "Tema branco" : "Tema preto");
+    public boolean onCreateOptionsMenu(Menu m) {
+        m.add(0, 1, 0, "Tema");
+        m.add(0, 2, 1, "Salvar configuração");
+        m.add(0, 3, 2, "Selecionar pré-configuração");
+        m.add(0, 4, 3, "Escolher plano de fundo");
+        m.add(0, 5, 4, "Remover plano de fundo");
+        return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(Menu m) {
+        m.findItem(1).setTitle(preto ? "Tema branco" : "Tema preto");
         return true;
     }
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == 1) {
-            preto = !preto;
-            construir();
-            achar();
-            return true;
-        }
-        return super.onOptionsItemSelected(item);
-    }
-
-    @Override
-    protected void onDestroy() {
-        handler.removeCallbacks(ciclo);
-        super.onDestroy();
-    }
-                }
+        switch (item.getItemId()) {
+            case 1:
+                preto = !preto;
+                sp.edit().putInt("tema", preto ? 1 : 0).apply();
+                construir();
+                achar();
+                return true;
+            case 2:
+                dialogoSalvar();
+                return true;
+            case 3:
+                dialogoCarregar();
+                return true;
+            case 4:
+                escolherFundo();
+                return true;
+            case 5:
+                fundoPath = null;
+    
